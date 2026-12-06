@@ -18,7 +18,7 @@ class response_classifier:
         self.periodic_thd = 0.4
 
     
-    def classify(self, data, boundary_sec, contact_info, debug_sw):
+    def classify(self, data, boundary_sec, contact_info, debug_sw=False):
 
         # classify positive/negative, onset and periodic for a bunch of contacts
 
@@ -28,42 +28,73 @@ class response_classifier:
         n_cntcts = data.shape[0]
         assert len(contact_info) == n_cntcts
 
+        dtct_negative = np.zeros(n_cntcts, dtype=bool)
         onset_value = np.zeros(n_cntcts)
         periodic_value = np.zeros(n_cntcts)
         dtct_onset = np.zeros(n_cntcts, dtype=bool)
         dtct_periodic = np.zeros(n_cntcts, dtype=bool)
 
+        mask_baseline = (boundary_sec >= -2) * (boundary_sec < 0)
+        mask_event = (boundary_sec >= 0) * (boundary_sec < 10)
+        mask_baseline = mask_baseline[:-1]
+        mask_event = mask_event[:-1]
+        #
+        mask_start = (boundary_sec >= 0) * (boundary_sec < 2)
+        mask_end = (boundary_sec >= 8) * (boundary_sec < 10)
+        mask_start = mask_start[:-1]
+        mask_end = mask_end[:-1]
+        #
+        mask_pdigits = (boundary_sec >= 2) * (boundary_sec < 10)
+        mask_pdigits = mask_pdigits[:-1]
+        Ts = np.diff(boundary_sec).mean()
+        dF = 1 / (Ts * mask_pdigits.sum())
+        Fscale = dF * np.arange(int(mask_pdigits.sum() / 2))
+        tgt_bin = np.argmin(np.abs(Fscale - 1))
+
+
         for i_cntct in range(n_cntcts):
 
             # part 1: positive/negative responce and normailizing
-            mask_baseline = (boundary_sec >= -2) * (boundary_sec < 0)
-            mask_event = (boundary_sec >= 0) * (boundary_sec < 10)
             cntct_data = data[i_cntct]
             baseline_level = np.linalg.norm(cntct_data[mask_baseline]) / mask_baseline.sum()
             event_level = np.linalg.norm(mask_event) / mask_event.sum()
             #
-            dtct_negative = event_level < baseline_level
+            dtct_negative[i_cntct] = event_level < baseline_level
             #
+
             # normalize for subsequent processing
             cntct_data /= baseline_level
 
             # part 2: Onset estimation
-            start_mask = (boundary_sec >= 0) * (boundary_sec < 2)
-            end_mask = (boundary_sec >= 8) * (boundary_sec < 10)
-            onset_value[i_cntct] = start_mask - end_mask
+            start_level = np.linalg.norm(cntct_data[mask_start]) / mask_start.sum()
+            end_level = np.linalg.norm(cntct_data[mask_end]) / mask_end.sum()
+            onset_value[i_cntct] = (start_level - end_level) / (start_level + end_level)
             dtct_onset[i_cntct] = onset_value[i_cntct] > self.onset_thd
 
             # part 3: 1Hz estimation and detection
-            mask_pdigits = (boundary_sec >= 2) * (boundary_sec < 10)
-            fs = np.diff(boundary_sec).mean()
-            tgt_bin = np.int(1 / fs + 0.5)
-            spectrum = np.abs(np.fft.fft(cntct_data[nask_pdigits]))
+            pdata = cntct_data[mask_pdigits]
+            spectrum = np.abs(np.fft.fft(pdata - pdata.mean()))
             spectrum /= spectrum.sum()
             periodic_value[i_cntct] = spectrum[tgt_bin] + spectrum[2 * tgt_bin] + spectrum[3 * tgt_bin]
             dtct_periodic[i_cntct] = periodic_value[i_cntct] > self.periodic_thd
 
-            # generate plot
-            cntct_inf = contact_info[i_cntct]
+            # generate debug plot
+            if debug_sw:
+                fig, ax = plt.subplots(2, 1)
+                mask_event = (boundary_sec >= -1) * (boundary_sec < 10)
+                mask_event = mask_event
+                ax[0].plot(boundary_sec[mask_event], cntct_data[mask_event[:-1]])
+                ax[1].plot(Fscale, spectrum[:Fscale.size])
+                ax[1].scatter([Fscale[tgt_bin], Fscale[2 * tgt_bin], Fscale[3 * tgt_bin]], 
+                    [spectrum[tgt_bin], spectrum[2 * tgt_bin], spectrum[3 * tgt_bin]], c='r')
+                [ax[i].grid(True) for i in range(2)]
+                cntct_inf = contact_info[i_cntct]
+                header = '{}    {}'.format(cntct_inf['subject'], cntct_inf['name'])
+                mysavefig(subfolder='response debug', name=header, fig=fig)
+ 
+         
+        # summary
+        return dtct_negative, onset_value * 100, periodic_value * 200
 
 
 

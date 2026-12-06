@@ -18,6 +18,8 @@ from rdm_tools_new import *
 from paths_and_constants import *
 from channel_selection_new import select_channels_by_regions#, get_sublist_by_importance
 from select_by_periodicity import contact_subset_by_periodicity
+from response_classifier import response_classifier
+
 import tqdm
 import shutil
 
@@ -237,10 +239,66 @@ def _clean_key(name: str) -> str:
 
 
 
+##############################################################################
+#                                                                            #
+#      NILEARN SERVICE FUNCTION
+#                                                                            #
+##############################################################################
+
+import numpy as np
+from nilearn.surface import load_surf_mesh
+
+
+def compute_vertex_normals(coords, faces):
+    """Compute area-weighted outward-ish vertex normals for a closed hemisphere mesh."""
+    v0 = coords[faces[:, 0]]
+    v1 = coords[faces[:, 1]]
+    v2 = coords[faces[:, 2]]
+    face_normals = np.cross(v1 - v0, v2 - v0)  # unnormalized -> weighted by triangle area
+
+    vert_normals = np.zeros_like(coords, dtype=float)
+    np.add.at(vert_normals, faces[:, 0], face_normals)
+    np.add.at(vert_normals, faces[:, 1], face_normals)
+    np.add.at(vert_normals, faces[:, 2], face_normals)
+
+    # Ensure normals point outward from mesh center
+    center = coords.mean(axis=0)
+    outward_sign = np.sign(np.sum(vert_normals * (coords - center), axis=1, keepdims=True))
+    vert_normals *= np.where(outward_sign == 0, 1.0, outward_sign)
+
+    norms = np.linalg.norm(vert_normals, axis=1, keepdims=True)
+    return vert_normals / np.maximum(norms, 1e-12)
+
+
+def get_camera_direction(ax3d):
+    """Unit vector pointing from the 3D target toward the camera."""
+    elev = np.deg2rad(ax3d.elev)
+    azim = np.deg2rad(ax3d.azim)
+    x = np.cos(elev) * np.cos(azim)
+    y = np.cos(elev) * np.sin(azim)
+    z = np.sin(elev)
+    vec = np.array([x, y, z], dtype=float)
+    return vec / np.linalg.norm(vec)
+
+
+def is_region_visible(label_vertices, coords, vert_normals, cam_dir, min_facing_frac=0.35):
+    """Return True if enough of the region's vertices face the current camera."""
+    if label_vertices.size == 0:
+        return False
+    dots = vert_normals[label_vertices] @ cam_dir
+    facing_frac = np.mean(dots > 0.0)
+    return facing_frac >= min_facing_frac
+
+##############################################################################
+#                                                                            #
+#      END OF NILEARN SERVICE FUNCTION
+#                                                                            #
+##############################################################################
+
     
 
 
-def visualize_index_per_region(regions, values, fig_base_name='brain map'):       
+def visualize_index_per_region(regions, values, fig_base_name='brain map', view='lateral'):       
 
 
     # 1. load/download fsaverage
@@ -254,8 +312,8 @@ def visualize_index_per_region(regions, values, fig_base_name='brain map'):
 
 
     n_verts = 163842
-    stat_map_lh = np.zeros(n_verts)
-    stat_map_rh = np.zeros(n_verts)
+    stat_map_lh = np.full(n_verts, np.nan, dtype=float)#np.zeros(n_verts)
+    stat_map_rh = np.full(n_verts, np.nan, dtype=float)#np.zeros(n_verts)
     #
     labels_lh, centers_lh = [], []
     labels_rh, centers_rh = [], []
@@ -280,43 +338,65 @@ def visualize_index_per_region(regions, values, fig_base_name='brain map'):
 
     fsaverage = datasets.fetch_surf_fsaverage('fsaverage')
 
-    vmin = min(stat_map_rh.min(), stat_map_lh.min())
-    vmax = min(stat_map_rh.max(), stat_map_lh.max())
+    vmin = min(values)
+    vmax = max(values)
+    # vmin = np.quantile(values, 0.002)
+    # vmax = np.quantile(values, 0.998)
 
     # left hemisphere
     fig_lh = plotting.plot_surf_stat_map(
-        fsaverage.infl_left, stat_map_lh, hemi='left', view='lateral',
+        fsaverage.infl_left, stat_map_lh, hemi='left', view=view,
         bg_map=fsaverage.sulc_left, colorbar=True, cmap='jet', vmin=vmin, vmax=vmax, cbar_tick_format='%.1f',
-        title=fig_base_name + ' Left Hemisphere'#, figure=axes[0]
+        bg_on_data=True, alpha=0.5,
+        title=fig_base_name + ' Left Hemisphere' + '\n({})'.format(view)#, figure=axes[0]
     )
 
+    normals_lh = compute_vertex_normals(coords_lh, faces_rh)
+    lh_by_base = {l.name.rsplit("-", 1)[0]: l for l in labels if l.hemi == "lh"}
     ax3d = fig_lh.axes[0]
+    fig_lh.canvas.draw()
+    cam_dir = get_camera_direction(ax3d)
     for (region, center) in zip(labels_lh, centers_lh):
         x, y, z = center
-        if True:#x > -2.0:
+        lbl = lh_by_base.get(region.rsplit("-", 1)[0])
+        if lbl is None:
+            continue        
+        if is_region_visible(lbl.vertices, coords_lh, normals_lh, cam_dir, min_facing_frac=0.35):#x > -2.0:
             ax3d.text(x, y, z, region, fontsize=4, color="black", ha="center", va="center",
                     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.5))
 
-    fig_lh.savefig(os.path.join(FIG_FOLDER, '{} lh.png'.format(fig_base_name)), dpi=300)
+    ax3d.set_rasterized(True)
+    fig_lh.savefig(os.path.join(FIG_FOLDER, '{} {} lh.pdf'.format(fig_base_name, view)), dpi=300)
     plt.close()
 
 
     # right hemisphere
     fig_rh = plotting.plot_surf_stat_map(
-        fsaverage.infl_right, stat_map_rh, hemi='right', view='lateral',
+        fsaverage.infl_right, stat_map_rh, hemi='right', view=view,
         bg_map=fsaverage.sulc_right, colorbar=True, cmap='jet', vmin=vmin, vmax=vmax, cbar_tick_format='%.1f',
-        title=fig_base_name + ' Right Hemisphere'#, figure=axes[1]
+        bg_on_data=True, alpha=0.5,
+        title=fig_base_name + ' Right Hemisphere' + '\n({})'.format(view)#, figure=axes[1]
     )
 
+
+    normals_rh = compute_vertex_normals(coords_rh, faces_rh)
+    rh_by_base = {l.name.rsplit("-", 1)[0]: l for l in labels if l.hemi == "rh"}
     ax3d = fig_rh.axes[0]
+    fig_rh.canvas.draw()
+    cam_dir = get_camera_direction(ax3d)
     for (region, center) in zip(labels_rh, centers_rh):
         x, y, z = center
-        if True:#x < 2.0:
+        #lbl = region.rsplit('-', 1)[0]
+        lbl = rh_by_base.get(region.rsplit("-", 1)[0])
+        if lbl is None:
+            continue        
+        if is_region_visible(lbl.vertices, coords_rh, normals_rh, cam_dir, min_facing_frac=0.35):#x < 2.0:
             ax3d.text(x, y, z, region, fontsize=4, color="black", ha="center", va="center",
                     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.5))
 
 
-    fig_rh.savefig(os.path.join(FIG_FOLDER, '{} rh.png'.format(fig_base_name)), dpi=300)
+    ax3d.set_rasterized(True)
+    fig_rh.savefig(os.path.join(FIG_FOLDER, '{} {} rh.pdf'.format(fig_base_name, view)), dpi=300)
     plt.close()
 
     # plt.tight_layout()
@@ -426,11 +506,13 @@ if __name__ == '__main__':
     slct_masks = dict()
     psth_set = dict({'ALL': dict(), 'HIGH_RESP': dict(), 'NON_RESP': dict()})
 
-    regions, pwr_01, pwr_1, val_period, val_onset, periodicity_frac, onset_frac, cntct_cnt = [], [], [], [], [], [], [], []
+    regions, pwr_01, pwr_1, region_val_period, region_val_onset, cntct_val_period, cntct_val_onset, periodicity_frac, onset_frac, cntct_cnt = \
+        [], [], [], [], [], [], [], [], [], []
 
 
     # create_region_legend_movie(np.array([[r + '-R', r + '-L'] for r in ALL_REGIONS]).flatten())
     # assert False
+    resp_obj = response_classifier()
 
     for base_region in [str(r) for r in np.array([[r + '-R', r + '-L'] for r in ALL_REGIONS]).flatten()]:#RESPONSIVE_REGIONS + EXTENSION_REGIONS:#RESPONSIVE_REGIONS[8:9]:# + EXTENSION_REGIONS:#
         
@@ -504,10 +586,9 @@ if __name__ == '__main__':
             ax[2].set_ylim((0, 1))#2 * max(tfm[idx01], tfm[idx1])))
             ax[2].set_ylabel('FFT (power)')
             #
-            _, dtct, dtct_start, dtct_start_val, dtct_periodicity_val = \
+            _, dtct, dtct_start, region_onset_val, region_periodicity_val = \
             contact_subset_by_periodicity(data_1C_per_contact_ave[0:1, i_cntct:i_cntct + 1], boundary_sec, 
                                           [contact_info[i_cntct]], 'ALL', gen_debug=False, show_only_positiove=True)
-            #
             fig.suptitle(contact_info[i_cntct]['name'] + '   onset: {} period: {}'.format(dtct_start, dtct))
             [ax_.grid(True) for ax_ in ax]
 
@@ -520,27 +601,37 @@ if __name__ == '__main__':
         # using the old function
         from select_by_periodicity import contact_subset_by_periodicity
 
-        _, _, _, dtct_start_val, dtct_periodicity_val = \
+        _, _, _, dtct_start_val_, dtct_periodicity_val_ = \
             contact_subset_by_periodicity(ave_for_regions_full[np.newaxis, np.newaxis, :], boundary_sec, 
                                           [contact_info[0]], 'ALL', gen_debug=True, show_only_positiove=True)
 
-        _, dtct, dtct_start, dtct_start_val, dtct_periodicity_val = \
+        _, dtct, dtct_start, dtct_start_val_, dtct_periodicity_val_ = \
             contact_subset_by_periodicity(data_1C_per_contact_ave, boundary_sec, 
                                           contact_info, 'ALL', gen_debug=True, show_only_positiove=True)
         #print(dtct.sum(), dtct.mean(), dtct_start.sum(), dtct_start.mean())
+
+        #
+        dtct_negative, onset_value, periodic_value =\
+            resp_obj.classify(data_1C_per_contact_ave, boundary_sec, contact_info, debug_sw=False)
+        region_onset_val = onset_value.mean()
+        region_periodicity_val = periodic_value.mean()
+        #
+
 
         if not 'global_onset_dtcts' in locals():
             global_onset_dtcts = 0
         global_onset_dtcts += dtct_start.sum()
         print('>>> ', global_onset_dtcts, ' global onset detections')
 
+        cntct_val_period.append(periodic_value)
+        cntct_val_onset.append(onset_value)
         regions.append(base_region)
         pwr_01.append(tfm[idx01])
         pwr_1.append(tfm[idx1])
-        val_period.append(dtct_periodicity_val)
-        val_onset.append(dtct_start_val)
-        periodicity_frac.append(dtct.mean())
-        onset_frac.append(dtct_start.mean())
+        region_val_period.append(region_periodicity_val)
+        region_val_onset.append(region_onset_val)
+        # periodicity_frac.append(dtct.mean())
+        # onset_frac.append(dtct_start.mean())
         cntct_cnt.append(len(contact_info))
 
     
@@ -568,35 +659,70 @@ if __name__ == '__main__':
             data_ = data_1C[:, i_cntct]
             data_ave = data_.mean()
 
-    pwr_01 = np.array(pwr_01)
-    pwr_1 = np.array(pwr_1)
-    ord_01 = np.argsort(pwr_01)
-    ord_1 = np.argsort(pwr_1)
 
-    print('\nfor 0.1 Hz:\n')
-    for i in ord_01:
-        print(regions[i], ' :\t', pwr_01[i])
-    print('\nfor 1 Hz:\n')
-    for i in ord_1:
-        #print(regions[i], ' :\t', pwr_1[i])
-        print('{} :\t 0.1Hz:  {:4.2f}\t 1Hz: {:4.2f}'.format(regions[i], pwr_01[i], pwr_1[i]))
+    print('\n\n\n-------------------\n\n\n')
+    for i_region, region in enumerate(regions):
+        name_field_len = 25
+        # name_field = ' ' * name_field_len
+        # name_field[:len(region[:name_field_len])] = region[:name_field_len]
+        name_field = region[:name_field_len] + ' ' * (name_field_len - len(region[:name_field_len]))
+        print('{}  {}\t     {:7.6f}      {:7.6f}'.format(name_field, cntct_cnt[i_region], region_val_onset[i_region], region_val_period[i_region]))
+    print('\n\n\n-------------------\n\n\n')
 
-    # Fetch the Destrieux surface atlas (provides region names and vertex maps)
-    destrieux = datasets.fetch_atlas_surf_destrieux()
+    # pwr_01 = np.array(pwr_01)
+    # pwr_1 = np.array(pwr_1)
+    # ord_01 = np.argsort(pwr_01)
+    # ord_1 = np.argsort(pwr_1)
 
-    # Region names list (strings) and vertex maps for each hemisphere
-    region_names = destrieux['labels']
-    destrieux_left = destrieux['map_left']
-    destrieux_right = destrieux['map_right']
+    # print('\nfor 0.1 Hz:\n')
+    # for i in ord_01:
+    #     print(regions[i], ' :\t', pwr_01[i])
+    # print('\nfor 1 Hz:\n')
+    # for i in ord_1:
+    #     #print(regions[i], ' :\t', pwr_1[i])
+    #     print('{} :\t 0.1Hz:  {:4.2f}\t 1Hz: {:4.2f}'.format(regions[i], pwr_01[i], pwr_1[i]))
 
-    #create_region_legend_movie(np.array([[r + '-R', r + '-L'] for r in ALL_REGIONS]).flatten(), stat_map_left=pwr_1)
-    visualize_index_per_region(regions=regions, values=pwr_1, fig_base_name='power 1Hz plain')
-    visualize_index_per_region(regions=regions, values=pwr_01, fig_base_name='power 0.1Hz plain')
-    # visualize_index_per_region(regions=regions, values=val_period, fig_base_name='periodicity indicator')
-    # visualize_index_per_region(regions=regions, values=val_onset, fig_base_name='onset indicator')
-    visualize_index_per_region(regions=regions, values=periodicity_frac, fig_base_name='periodicity_frac')
-    visualize_index_per_region(regions=regions, values=onset_frac, fig_base_name='onset_frac')
-    visualize_index_per_region(regions=regions, values=cntct_cnt, fig_base_name='contact_count')
+    # # Fetch the Destrieux surface atlas (provides region names and vertex maps)
+    # destrieux = datasets.fetch_atlas_surf_destrieux()
+
+    # # Region names list (strings) and vertex maps for each hemisphere
+    # region_names = destrieux['labels']
+    # destrieux_left = destrieux['map_left']
+    # destrieux_right = destrieux['map_right']
+
+    # Z-score normalizing
+    flatten_onset_vals, flatten_period_vals = np.zeros(0), np.zeros(0)
+    for grp_onset_vals, grp_period_vals in zip(cntct_val_onset, cntct_val_period):
+        flatten_onset_vals = np.concatenate((flatten_onset_vals, grp_onset_vals))
+        flatten_period_vals = np.concatenate((flatten_period_vals, grp_period_vals))
+    global_mue_onset = flatten_onset_vals.mean()
+    global_sigma_onset = flatten_onset_vals.std()
+    global_mue_period = flatten_period_vals.mean()
+    global_sigma_period = flatten_period_vals.std()
+    # override the per region values
+    for i_region, (grp_onset_vals, grp_period_vals) in enumerate(zip(cntct_val_onset, cntct_val_period)):
+        grp_onset_vals = (grp_onset_vals - global_mue_onset) / global_sigma_onset
+        grp_period_vals = (grp_period_vals - global_mue_period) / global_sigma_period
+        region_val_onset[i_region] = grp_onset_vals.mean()
+        region_val_period[i_region] = grp_period_vals.mean()
+
+    print('\n\n\n-------------------\n\nz-noralized values\n')
+    for i_region, region in enumerate(regions):
+        name_field_len = 25
+        # name_field = ' ' * name_field_len
+        # name_field[:len(region[:name_field_len])] = region[:name_field_len]
+        name_field = region[:name_field_len] + ' ' * (name_field_len - len(region[:name_field_len]))
+        print('{}  {}\t     {:7.6f}      {:7.6f}'.format(name_field, cntct_cnt[i_region], region_val_onset[i_region], region_val_period[i_region]))
+    print('\n\n\n-------------------\n\n\n')
+
+    for view in ['lateral', 'medial', 'dorsal', 'ventral']:
+        visualize_index_per_region(regions=regions, values=pwr_1, fig_base_name='power 1Hz plain', view=view)
+        # visualize_index_per_region(regions=regions, values=pwr_01, fig_base_name='power 0.1Hz plain', view=view)
+        visualize_index_per_region(regions=regions, values=region_val_period, fig_base_name='periodicity indicator', view=view)
+        visualize_index_per_region(regions=regions, values=region_val_onset, fig_base_name='onset indicator', view=view)
+        # visualize_index_per_region(regions=regions, values=periodicity_frac, fig_base_name='periodicity_frac', view=view)
+        # visualize_index_per_region(regions=regions, values=onset_frac, fig_base_name='onset_frac', view=view)
+        visualize_index_per_region(regions=regions, values=cntct_cnt, fig_base_name='contact_count', view=view)
 
 
     
