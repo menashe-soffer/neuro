@@ -185,7 +185,7 @@ class visualizer:
 
 
 
-    def visualize(self, regions, values, fig_base_name="brain map", view="flat", symmetric=True, max_edge_quantile=0.995, edge_mult=3.0):
+    def visualize(self, regions, values, fig_base_name="brain map", view="flat", symmetric=True):#, max_edge_quantile=0.995, edge_mult=3.0):
 
         view="flat"
         values = np.asarray(values, dtype=float)
@@ -257,6 +257,18 @@ class visualizer:
                 x, y, text, fontsize=4, ha="center", va="center", color="black",
                 bbox=dict(boxstyle="round,pad=0.12", fc="white", ec="none", alpha=0.65),
             )
+
+        for label, xy, mask in [
+                    ("Left", self.xy_lh, self.patch_mask_lh),
+                    ("Right", self.xy_rh, self.patch_mask_rh),
+                ]:
+                    pts = xy[mask & np.isfinite(xy[:, 0]) & np.isfinite(xy[:, 1])]
+                    if pts.size == 0:
+                        continue
+                    cx = 0.5 * (np.nanmin(pts[:, 0]) + np.nanmax(pts[:, 0]))
+                    bot_y = np.nanmin(pts[:, 1])
+                    dy = (np.nanmax(pts[:, 1]) - np.nanmin(pts[:, 1])) * 0.03
+                    ax.text(cx, bot_y - dy, label, ha="center", va="bottom", fontsize=9)#, fontweight="bold")
 
         ax.autoscale_view()
         ax.set_aspect("equal")

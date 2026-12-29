@@ -307,8 +307,9 @@ if __name__ == '__main__':
     slct_masks = dict()
     psth_set = dict({'ALL': dict(), 'HIGH_RESP': dict(), 'NON_RESP': dict()})
 
-    regions, pwr_01, pwr_1, region_val_period, region_val_onset, cntct_val_period, cntct_val_onset, periodicity_frac, onset_frac, cntct_cnt = \
-        [], [], [], [], [], [], [], [], [], []
+    regions, pwr_01, pwr_1, region_val_period, region_val_onset, region_val_o_p_ratio,\
+        cntct_val_period, cntct_val_onset, periodicity_frac, onset_frac, cntct_cnt, cntct_val_o_p_ratio = \
+        [], [], [], [], [], [], [], [], [], [], [], []
 
 
     # create_region_legend_movie(np.array([[r + '-R', r + '-L'] for r in ALL_REGIONS]).flatten())
@@ -399,23 +400,14 @@ if __name__ == '__main__':
 
 
 
-        # using the old function
-        from select_by_periodicity import contact_subset_by_periodicity
-
-        _, _, _, dtct_start_val_, dtct_periodicity_val_ = \
-            contact_subset_by_periodicity(ave_for_regions_full[np.newaxis, np.newaxis, :], boundary_sec, 
-                                          [contact_info[0]], 'ALL', gen_debug=True, show_only_positiove=True)
-
-        _, dtct, dtct_start, dtct_start_val_, dtct_periodicity_val_ = \
-            contact_subset_by_periodicity(data_1C_per_contact_ave, boundary_sec, 
-                                          contact_info, 'ALL', gen_debug=True, show_only_positiove=True)
-        #print(dtct.sum(), dtct.mean(), dtct_start.sum(), dtct_start.mean())
 
         #
         dtct_negative, onset_value, periodic_value =\
             resp_obj.classify(data_1C_per_contact_ave, boundary_sec, contact_info, debug_sw=False)
         region_onset_val = onset_value.mean()
         region_periodicity_val = periodic_value.mean()
+        o_p_ratio = onset_value / (periodic_value + 1e-6 * region_periodicity_val)
+        region_o_p_ratio_val = o_p_ratio.mean()
         #
 
 
@@ -426,11 +418,13 @@ if __name__ == '__main__':
 
         cntct_val_period.append(periodic_value)
         cntct_val_onset.append(onset_value)
+        cntct_val_o_p_ratio.append(o_p_ratio)
         regions.append(base_region)
         pwr_01.append(tfm[idx01])
         pwr_1.append(tfm[idx1])
         region_val_period.append(region_periodicity_val)
         region_val_onset.append(region_onset_val)
+        region_val_o_p_ratio.append(region_o_p_ratio_val)
         # periodicity_frac.append(dtct.mean())
         # onset_frac.append(dtct_start.mean())
         cntct_cnt.append(len(contact_info))
@@ -470,44 +464,30 @@ if __name__ == '__main__':
         print('{}  {}\t     {:7.6f}      {:7.6f}'.format(name_field, cntct_cnt[i_region], region_val_onset[i_region], region_val_period[i_region]))
     print('\n\n\n-------------------\n\n\n')
 
-    # pwr_01 = np.array(pwr_01)
-    # pwr_1 = np.array(pwr_1)
-    # ord_01 = np.argsort(pwr_01)
-    # ord_1 = np.argsort(pwr_1)
-
-    # print('\nfor 0.1 Hz:\n')
-    # for i in ord_01:
-    #     print(regions[i], ' :\t', pwr_01[i])
-    # print('\nfor 1 Hz:\n')
-    # for i in ord_1:
-    #     #print(regions[i], ' :\t', pwr_1[i])
-    #     print('{} :\t 0.1Hz:  {:4.2f}\t 1Hz: {:4.2f}'.format(regions[i], pwr_01[i], pwr_1[i]))
-
-    # # Fetch the Destrieux surface atlas (provides region names and vertex maps)
-    # destrieux = datasets.fetch_atlas_surf_destrieux()
-
-    # # Region names list (strings) and vertex maps for each hemisphere
-    # region_names = destrieux['labels']
-    # destrieux_left = destrieux['map_left']
-    # destrieux_right = destrieux['map_right']
 
     # Z-score normalizing
-    flatten_onset_vals, flatten_period_vals = np.zeros(0), np.zeros(0)
-    for grp_onset_vals, grp_period_vals in zip(cntct_val_onset, cntct_val_period):
+    flatten_onset_vals, flatten_period_vals, flatten_o_p_ration_vals = np.zeros(0), np.zeros(0), np.zeros(0)
+    for grp_onset_vals, grp_period_vals, grp_op_ratio_vals in zip(cntct_val_onset, cntct_val_period, cntct_val_o_p_ratio):
         flatten_onset_vals = np.concatenate((flatten_onset_vals, grp_onset_vals))
         flatten_period_vals = np.concatenate((flatten_period_vals, grp_period_vals))
+        flatten_o_p_ratio_vals = np.concatenate((flatten_o_p_ration_vals, grp_op_ratio_vals))
     global_mue_onset = flatten_onset_vals.mean()
     global_sigma_onset = flatten_onset_vals.std()
     global_mue_period = flatten_period_vals.mean()
     global_sigma_period = flatten_period_vals.std()
+    global_mue_o_p_ratio = flatten_o_p_ratio_vals.mean()
+    global_sigma_o_p_ratio = flatten_o_p_ratio_vals.std()
     # override the per region values
     z_region_val_onset = np.zeros_like(region_val_onset)
     z_region_val_period = np.zeros_like(region_val_period)
-    for i_region, (grp_onset_vals, grp_period_vals) in enumerate(zip(cntct_val_onset, cntct_val_period)):
+    z_region_val_o_p_ratio = np.zeros_like(region_val_o_p_ratio)
+    for i_region, (grp_onset_vals, grp_period_vals, grp_o_p_ratio_vals) in enumerate(zip(cntct_val_onset, cntct_val_period, cntct_val_o_p_ratio)):
         grp_onset_vals = (grp_onset_vals - global_mue_onset) / global_sigma_onset
         grp_period_vals = (grp_period_vals - global_mue_period) / global_sigma_period
+        grp_o_p_ratio_vals = (grp_o_p_ratio_vals - global_mue_o_p_ratio) / global_sigma_o_p_ratio
         z_region_val_onset[i_region] = grp_onset_vals.mean()
         z_region_val_period[i_region] = grp_period_vals.mean()
+        z_region_val_o_p_ratio[i_region] = grp_o_p_ratio_vals.mean()
 
     print('\n\n\n-------------------\n\nz-noralized values\n')
     for i_region, region in enumerate(regions):
@@ -521,15 +501,17 @@ if __name__ == '__main__':
     visualizer_obj = visualizer()
 
     for view in ['flat']:#['lateral', 'medial', 'ventral']:#, 'dorsal']:
-        visualizer_obj.visualize(regions=regions, values=cntct_cnt, fig_base_name='contact_count', view=view)
+        visualizer_obj.visualize(regions=regions, values=cntct_cnt, fig_base_name='contact_count', view=view, symmetric=False)
         print(view, 'contact count')
         #continue
-        visualizer_obj.visualize(regions=regions, values=z_region_val_period, fig_base_name='periodicity indicator', view=view)
+        visualizer_obj.visualize(regions=regions, values=z_region_val_period, fig_base_name='periodicity indicator', view=view, symmetric=False)
         print(view, 'periodicity indicator')
         visualizer_obj.visualize(regions=regions, values=z_region_val_onset, fig_base_name='onset indicator', view=view)
         print(view, 'onset indicator')
+        visualizer_obj.visualize(regions=regions, values=z_region_val_o_p_ratio, fig_base_name='o_p ratio indicator', view=view)
+        print(view, 'o_p ratio indicator')
         visualizer_obj.visualize(regions=regions, values=np.array(region_val_onset) / np.array(region_val_period),
-                                 fig_base_name='improvised P_div_o indicator', view=view)
+                                 fig_base_name='improvised P_div_o indicator', view=view, symmetric=False)
         print(view, 'improvised P_div_o')
         # #
         # visualize_index_per_region(regions=regions, values=pwr_1, fig_base_name='power 1Hz plain', view=view)
